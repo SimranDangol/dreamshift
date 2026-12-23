@@ -434,6 +434,41 @@ test('cold Bots usage yields between days and picks up changes during the read',
   assert.deepEqual(u.loadLedgerRows(day, next).map((r) => r.t), [day, day + 1, next]);
 });
 
+test('a failed ledger append keeps its row, and the next append starts on a new line (#1843)', () => {
+  const at = Date.parse('2020-01-02T12:00:00Z');
+  const day = new Date(at).toISOString().slice(0, 10);
+  const file = path.join(u.usageDir(), `${day}.jsonl`);
+  const realAppend = fs.appendFileSync;
+  let failed = false;
+  fs.appendFileSync = ((...args: Parameters<typeof fs.appendFileSync>) => {
+    const [target, data, options] = args;
+    if (!failed && String(target).endsWith(`${day}.jsonl`)) {
+      failed = true;
+      realAppend(target, '{"t":');
+      const err = new Error('no space left on device') as NodeJS.ErrnoException;
+      err.code = 'ENOSPC';
+      throw err;
+    }
+    return realAppend(target, data, options);
+  }) as typeof fs.appendFileSync;
+  try {
+    u.recordCodexUsage({ task: 'usage-fail', person: 'bob', kind: 'task' }, 'thread', 'turn', [
+      { at, id: 'r1', model: 'gpt-test', input: 1, cached: 0, written: 0, output: 1 },
+    ], { metered: true });
+    u.flushUsage();
+    assert.equal(fs.readFileSync(file, 'utf8'), '{"t":', 'the failed append left only a torn line');
+  } finally {
+    fs.appendFileSync = realAppend;
+  }
+  u.flushUsage();
+  const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+  assert.equal(lines.length, 2);
+  assert.throws(() => JSON.parse(lines[0]!));
+  const row = JSON.parse(lines[1]!) as import('./usagelog.ts').UsageRow;
+  assert.equal(row.task, 'usage-fail');
+  assert.equal(u.loadLedgerRows(at - 1000, at + 1000).filter((r) => r.task === 'usage-fail').length, 1);
+});
+
 test('the classifier answer: a brace in prose around the JSON still reads it', () => {
   assert.deepEqual(u.parseCategories('Grouped by {kind}:\n{"aaaaaaaa": "coding"}', ['aaaaaaaa']), { aaaaaaaa: 'coding' });
 });

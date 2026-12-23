@@ -147,6 +147,8 @@ export function family(m: string): string {
 
 type Pending = { row: LedgerRow; seen: number };
 const pending = new Map<string | symbol, Pending>();
+// A day file whose append failed can end in a torn line; its next append starts with a newline.
+const tornDays = new Set<string>();
 /**
  * The usage of each call written in the last hour, by message id. Every part of one response carries the same usage
  * (its whole input and cache, and the output Claude Code knew when the response started), and a part can come minutes
@@ -259,21 +261,37 @@ export function recordCodexUsage(ctx: UsageCtx, threadId: string, turnId: string
 /** Writes the rows whose id was quiet for 20 s (all of them with `all`, e.g. when the service stops). */
 export function flushUsage(all = true): void {
   const now = Date.now();
-  const out = new Map<string, string[]>();
+  const out = new Map<string, { key: string | symbol; row: LedgerRow }[]>();
   for (const [k, p] of pending) {
     if (!all && now - p.seen < 20_000) continue;
-    pending.delete(k);
-    if (typeof k === 'string' && k && 'o' in p.row) written.set(k, { i: p.row.i, cr: p.row.cr, cw: p.row.cw, o: p.row.o, at: now });
     const day = dayOf(p.row.t);
-    out.set(day, [...(out.get(day) ?? []), JSON.stringify(p.row)]);
+    out.set(day, [...(out.get(day) ?? []), { key: k, row: p.row }]);
   }
   for (const [k, w] of written) if (now - w.at > WRITTEN_KEEP_MS) written.delete(k);
   if (!out.size) return;
   try {
     fs.mkdirSync(usageDir(), { recursive: true });
-    for (const [day, lines] of out) fs.appendFileSync(path.join(usageDir(), `${day}.jsonl`), lines.join('\n') + '\n');
   } catch (e) {
     console.warn(`taskdesk: usage ledger: ${(e as Error).message}`);
+    return;
+  }
+  // One row per append: a failed append can leave a torn line, and retrying a whole day could duplicate rows that landed.
+  for (const [day, entries] of out) {
+    const file = path.join(usageDir(), `${day}.jsonl`);
+    let prefix = tornDays.has(day) ? '\n' : '';
+    for (const { key, row } of entries) {
+      try {
+        fs.appendFileSync(file, `${prefix}${JSON.stringify(row)}\n`);
+        prefix = '';
+        tornDays.delete(day);
+        pending.delete(key);
+        if (typeof key === 'string' && key && 'o' in row) written.set(key, { i: row.i, cr: row.cr, cw: row.cw, o: row.o, at: now });
+      } catch (e) {
+        tornDays.add(day);
+        console.warn(`taskdesk: usage ledger: ${(e as Error).message}`);
+        break;
+      }
+    }
   }
 }
 // Rows still in the 20 s wait go to disk when the process ends: a stop right after a response (the Mac's SIGTERM
