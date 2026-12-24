@@ -176,6 +176,23 @@ test('GitHub issues: status, priority from labels, colors, the number kept, peop
   assert.equal(keyFrom('42'), 'IMP');
 });
 
+test('GitHub import does not reuse a moved to-do key alias', () => {
+  const row = fromGithub('acme/alias-reservation', {
+    number: 1, title: 'Imported checklist', state: 'open', labels: [], assignees: [],
+    url: 'https://github.com/acme/alias-reservation/issues/1', created: '2026-03-01T00:00:00Z',
+  }, () => null);
+  const group = issues.addGroup(null, { name: row.group.name, key: row.group.key });
+  assert.equal(group.key, row.group.key);
+  const original = issues.addIssue({ person: null }, { title: 'My checklist', group: group.id });
+  issues.updateIssue({ person: null }, original.id, { group: null });
+  assert.equal(issues.findIssue(null, original.key)?.id, original.id);
+
+  assert.equal(issues.importIssues(null, [row]).added, 1);
+  const imported = issues.listIssues(null).issues.find((i) => i.ext?.github === 'acme/alias-reservation#1')!;
+  assert.equal(imported.key, `${group.key}-2`);
+  assert.equal(issues.findIssue(null, original.key)?.id, original.id);
+});
+
 test('GitHub: changing the case of the owner and repository keeps the same to-do', () => {
   const row = (repo: string) => fromGithub(repo, {
     number: 17, title: 'Launch', state: 'open', labels: [], assignees: [],

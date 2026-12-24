@@ -1109,7 +1109,7 @@ export function importIssues(person: string | null, list: ImportedIssue[]): { ad
     const k = extKey(i.ext);
     if (k) here.set(k, i);
   }
-  const keys = new Set(f.issues.map((i) => i.key));
+  const keys = new Set(f.issues.flatMap((i) => [i.key, ...(i.aliases ?? [])]));
   const now = Date.now();
   for (const x of list) {
     const k = extKey(x.ext);
